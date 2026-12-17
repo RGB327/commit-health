@@ -5,3 +5,4 @@
 - [Authentication architecture and policy](auth.md)
 - [Deployment configuration and approved procedures](deployment.md)
 - [Container images and self-hosted deployment](container.md)
+- [AWS production setup checklist](aws-setup.md)

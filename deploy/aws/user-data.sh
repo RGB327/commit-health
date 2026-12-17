@@ -53,7 +53,10 @@ imds_token="$(curl -fsS -X PUT http://169.254.169.254/latest/api/token \
   -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')"
 AWS_REGION="$(curl -fsS -H "X-aws-ec2-metadata-token: ${imds_token}" \
   http://169.254.169.254/latest/meta-data/placement/region)"
-export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION" LOG_GROUP
+INSTANCE_ID="$(curl -fsS -H "X-aws-ec2-metadata-token: ${imds_token}" \
+  http://169.254.169.254/latest/meta-data/instance-id)"
+# INSTANCE_ID names the CloudWatch log streams in compose.yaml (web-<id>, api-<id>).
+export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION" LOG_GROUP INSTANCE_ID
 
 param() {
   aws ssm get-parameter --name "${SSM_PREFIX}/$1" --query Parameter.Value --output text

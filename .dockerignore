@@ -24,3 +24,6 @@ apps/android
 .claude
 .idea
 .vscode
+
+# Infrastructure code is not part of the images
+deploy/aws/terraform

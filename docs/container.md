@@ -1,10 +1,10 @@
 # 컨테이너 배포
 
-웹과 API를 별도 이미지로 빌드해 기존 리버스 프록시(또는 ALB) 뒤에서 실행하는 구성입니다.
+웹과 API를 별도 이미지로 빌드해 기존 리버스 프록시 뒤에서 실행하는 구성입니다.
 `main` 브랜치의 운영 배포 문서입니다. `develop` 브랜치는 기존처럼 Vercel 개발 서버로 배포됩니다([deployment.md](deployment.md#브랜치별-배포-대상)).
 
 ```text
-https://<도메인> → 프록시/ALB ─┬─ /api/* → api 컨테이너 :8080 → 기존 PostgreSQL
+https://<도메인> → 프록시   ─┬─ /api/* → api 컨테이너 :8080 → 기존 PostgreSQL
                                └─ 그 외  → web 컨테이너 :3000
 ```
 
@@ -61,7 +61,7 @@ migrate 컨테이너에는 `DATABASE_URL_UNPOOLED`(direct 연결)나 `DATABASE_U
 - `Origin` 헤더를 수정하지 않습니다. 변경 요청은 `Origin`이 `FRONTEND_URL`과 정확히 같아야 합니다.
 - 인증 응답의 `Cache-Control: no-store`를 무시하는 캐시 설정을 두지 않습니다.
 - 컨테이너 포트는 외부에 직접 열지 않습니다. Docker 포트 게시는 ufw 같은 호스트 방화벽을 우회하므로,
-  같은 호스트의 프록시라면 `127.0.0.1:8080:8080`처럼 루프백에만 게시하고, ALB라면 ALB 보안 그룹에서 오는 요청만 허용합니다.
+  같은 호스트의 프록시라면 `127.0.0.1:8080:8080`처럼 루프백에만 게시하고, 다른 호스트의 프록시라면 보안 그룹에서 프록시 IP만 허용합니다.
 - api는 DB, Google OIDC, `open.neis.go.kr`로 나가는 HTTPS 연결이 필요합니다.
 
 ## 로컬 실행 (compose)
@@ -88,17 +88,11 @@ docker compose up --build
 1. Docker와 Compose 플러그인(버전 고정, sha256 확인)을 설치하고 swap(기본 2GB)을 만듭니다.
 2. IMDSv2로 리전을 확인하고 SSM에서 `registry`, `image-tag`, `compose`를 읽습니다.
 3. `<SSM_PREFIX>/api/` 아래 파라미터를 복호화해 `/run/commit-health/api.env`(tmpfs, 권한 600)로 만듭니다.
-4. ECR에 로그인하고 [deploy/aws/compose.yaml](../deploy/aws/compose.yaml)로 web(3000)과 api(8080)를 실행합니다.
+4. ECR에 로그인하고 [deploy/aws/compose.yaml](../deploy/aws/compose.yaml)로 web과 api를 실행합니다. web은 컨테이너 3000번을 인스턴스 80번으로 게시합니다(프록시 네트워크가 3000번 아웃바운드를 막음).
 
-ASG에 ALB 대상 그룹 두 개를 연결하면 인스턴스 등록과 해제가 자동으로 처리됩니다.
-
-| 대상 그룹 | 포트 | 헬스체크      | ALB 규칙  |
-| --------- | ---- | ------------- | --------- |
-| api       | 8080 | `/api/health` | `/api/*`  |
-| web       | 3000 | `/` (200~399) | 기본 규칙 |
-
-인스턴스 보안 그룹은 3000과 8080을 ALB(또는 프록시) 보안 그룹에서만 허용합니다.
-직접 운영하는 프록시를 쓴다면 프록시에서 내부 ALB로 보내거나, ASG lifecycle hook으로 upstream을 갱신해야 합니다.
+AWS 밖의 외부 프록시가 AWS API로 ASG의 `InService` 인스턴스와 퍼블릭 IP를 조회해 upstream으로 등록하고 직접 헬스체크합니다
+(api `/api/health`, web `/`). 인스턴스 보안 그룹은 80과 8080을 프록시 IP에서만 허용합니다.
+인프라는 [Terraform](../deploy/aws/terraform)으로 만들고, 연동 요구사항은 [aws-setup.md](aws-setup.md#외부-프록시-연동)에 정리했습니다.
 
 ### SSM 파라미터 (`SSM_PREFIX` 기본값 `/commit-health/prod`)
 
@@ -127,7 +121,7 @@ CloudWatch 로그 그룹(`/commit-health/prod`)은 미리 만들어 둡니다.
 | 저장소 변수(Variables) | 값                                                 |
 | ---------------------- | -------------------------------------------------- |
 | `AWS_DEPLOY_ROLE_ARN`  | GitHub OIDC로 맡을 배포 역할 ARN                   |
-| `AWS_REGION`           | 배포 리전 (예: `ap-northeast-2`)                   |
+| `AWS_REGION`           | 배포 리전 (`us-east-1`)                            |
 | `ASG_NAME`             | Auto Scaling 그룹 이름                             |
 | `SSM_PREFIX`           | 선택. 기본 `/commit-health/prod`, user data와 같게 |
 | `NEXT_PUBLIC_*`        | 선택. 웹 빌드 인자                                 |
@@ -147,7 +141,7 @@ Vercel은 `vercel.json`의 `git.deploymentEnabled` 설정으로 `main`을 배포
 ## Auto Scaling
 
 - 세션과 OAuth 진행 상태는 DB에 있어 인스턴스 간 sticky session이 필요 없습니다.
-- 로드밸런서 헬스체크는 `/api/health`를 사용합니다. 이 경로는 DB를 확인하지 않으므로 DB 장애가 전체 인스턴스 교체로 이어지지 않습니다.
+- 프록시 헬스체크는 `/api/health`를 사용합니다. 이 경로는 DB를 확인하지 않으므로 DB 장애가 전체 인스턴스 교체로 이어지지 않습니다.
 - 인스턴스 수 × Prisma 연결 풀(기본 약 10개)이 DB 연결 한도를 넘지 않게 최대 인스턴스 수를 정합니다.
 - 웹을 여러 대로 롤링 배포하면 이전 버전 HTML이 새 인스턴스에서 `/_next/static` 파일을 찾지 못할 수 있습니다.
   배포를 짧게 끝내거나 정적 파일을 CDN에 버전별로 남겨 둡니다.
